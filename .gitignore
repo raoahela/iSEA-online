@@ -1,0 +1,45 @@
+# === SECRETS ===
+.env
+*.env
+frontend/src/.env
+
+# === PYTHON CACHE ===
+__pycache__/
+*.py[cod]
+*$py.class
+
+# === DATABASE ===
+*.db
+*.sqlite
+*.sqlite3
+
+# === MODELS / WEIGHTS (bloqueia tudo, exceto corais.pt) ===
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.h5
+!backend/uploads/models/corais.pt
+!frontend/public/models/corais.pt
+
+# === UPLOADS / DATA (exceto modelos permitidos) ===
+backend/uploads/videos/
+backend/uploads/**/*.*
+!backend/uploads/models/
+!backend/uploads/models/corais.pt
+
+frontend/public/models/**/*.*
+!frontend/public/models/
+!frontend/public/models/corais.pt
+
+# === NODE ===
+node_modules/
+dist/
+build/
+
+# === IDE / OS ===
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
