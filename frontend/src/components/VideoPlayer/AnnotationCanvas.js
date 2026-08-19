@@ -14,62 +14,120 @@ const AnnotationCanvas = forwardRef(({
   const [isDrawing, setIsDrawing] = useState(false);
   const [startPoint, setStartPoint] = useState(null);
   const [currentRect, setCurrentRect] = useState(null);
-  const [scale, setScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [videoSize, setVideoSize] = useState({ width: 640, height: 480 });
+  const [displayRect, setDisplayRect] = useState({ x: 0, y: 0, width: 640, height: 480 });
 
   useImperativeHandle(ref, () => ({
     toDataURL: (type, quality) => canvasRef.current?.toDataURL(type, quality),
     getContext: () => canvasRef.current?.getContext('2d'),
   }));
 
-  useEffect(() => {
-    const updateSize = () => {
-      const container = containerRef?.current || canvasRef.current?.parentElement;
-      if (!container) return;
-      const rect = container.getBoundingClientRect();
-      setScale(1);
-      setOffset({ x: 0, y: 0 });
-    };
+  // Calcula como o video esta sendo exibido dentro do container (letterbox)
+  const calculateDisplayRect = () => {
+    const container = containerRef?.current || canvasRef.current?.parentElement;
+    if (!container || !videoSize.width || !videoSize.height) return;
 
-    updateSize();
-    window.addEventListener('resize', updateSize);
-    return () => window.removeEventListener('resize', updateSize);
-  }, [containerRef]);
+    const containerRect = container.getBoundingClientRect();
+    const containerW = containerRect.width;
+    const containerH = containerRect.height;
+    const videoAspect = videoSize.width / videoSize.height;
+    const containerAspect = containerW / containerH;
+
+    let drawW, drawH, offsetX, offsetY;
+    if (containerAspect > videoAspect) {
+      drawH = containerH;
+      drawW = drawH * videoAspect;
+      offsetX = (containerW - drawW) / 2;
+      offsetY = 0;
+    } else {
+      drawW = containerW;
+      drawH = drawW / videoAspect;
+      offsetX = 0;
+      offsetY = (containerH - drawH) / 2;
+    }
+
+    setDisplayRect({ x: offsetX, y: offsetY, width: drawW, height: drawH });
+  };
+
+  useEffect(() => {
+    // Atualiza tamanho do video quando carrega
+    const video = videoRef?.current;
+    if (video) {
+      const updateSize = () => {
+        if (video.videoWidth && video.videoHeight) {
+          setVideoSize({ width: video.videoWidth, height: video.videoHeight });
+        }
+      };
+      video.addEventListener('loadedmetadata', updateSize);
+      updateSize();
+      return () => video.removeEventListener('loadedmetadata', updateSize);
+    }
+  }, [videoRef]);
+
+  useEffect(() => {
+    calculateDisplayRect();
+    const handleResize = () => calculateDisplayRect();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [containerRef, videoSize]);
+
+  // Converte coordenadas do canvas (pixels) para coordenadas do video original (pixels)
+  const canvasToVideo = (canvasX, canvasY) => {
+    const scaleX = videoSize.width / displayRect.width;
+    const scaleY = videoSize.height / displayRect.height;
+    return {
+      x: (canvasX - displayRect.x) * scaleX,
+      y: (canvasY - displayRect.y) * scaleY,
+    };
+  };
+
+  // Converte coordenadas do video original (pixels) para coordenadas do canvas (pixels)
+  const videoToCanvas = (videoX, videoY) => {
+    const scaleX = displayRect.width / videoSize.width;
+    const scaleY = displayRect.height / videoSize.height;
+    return {
+      x: videoX * scaleX + displayRect.x,
+      y: videoY * scaleY + displayRect.y,
+    };
+  };
 
   const draw = () => {
     const canvas = canvasRef.current;
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
-    const rect = canvas.parentElement.getBoundingClientRect();
+    const container = containerRef?.current || canvas.parentElement;
+    if (!container) return;
 
+    const rect = container.getBoundingClientRect();
     canvas.width = rect.width;
     canvas.height = rect.height;
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+    // Desenha anotacoes existentes
     annotations.forEach(ann => {
       const { x1, y1, x2, y2, class: className, color } = ann;
-      
-      const scaledX1 = x1 * scale + offset.x;
-      const scaledY1 = y1 * scale + offset.y;
-      const scaledX2 = x2 * scale + offset.x;
-      const scaledY2 = y2 * scale + offset.y;
+      const p1 = videoToCanvas(x1, y1);
+      const p2 = videoToCanvas(x2, y2);
 
       ctx.strokeStyle = color || '#00ff00';
       ctx.lineWidth = 2;
-      ctx.strokeRect(scaledX1, scaledY1, scaledX2 - scaledX1, scaledY2 - scaledY1);
+      ctx.strokeRect(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
 
-      ctx.fillStyle = 'rgba(0, 255, 0, 0.3)';
+      // Label
       const text = className || 'Unknown';
+      ctx.font = 'bold 12px Arial';
       const metrics = ctx.measureText(text);
       const textWidth = metrics.width + 10;
       const textHeight = 20;
-      
-      ctx.fillRect(scaledX1, scaledY1 - textHeight, textWidth, textHeight);
+
+      ctx.fillStyle = color || '#00ff00';
+      ctx.fillRect(p1.x, p1.y - textHeight, textWidth, textHeight);
       ctx.fillStyle = '#ffffff';
-      ctx.font = '12px Arial';
-      ctx.fillText(text, scaledX1 + 5, scaledY1 - 5);
+      ctx.fillText(text, p1.x + 5, p1.y - 5);
     });
 
+    // Desenha retangulo atual sendo desenhado
     if (isDrawing && currentRect) {
       ctx.strokeStyle = '#ff0000';
       ctx.lineWidth = 2;
@@ -86,51 +144,51 @@ const AnnotationCanvas = forwardRef(({
 
   useEffect(() => {
     draw();
-  }, [annotations, currentRect, isDrawing, scale, offset]);
+  }, [annotations, currentRect, isDrawing, displayRect, videoSize]);
+
+  const getCanvasCoords = (e) => {
+    const canvas = canvasRef.current;
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+    };
+  };
 
   const handleMouseDown = (e) => {
     if (!drawingMode || !currentClass) return;
-
-    const rect = canvasRef.current.getBoundingClientRect();
-    const x = (e.clientX - rect.left - offset.x) / scale;
-    const y = (e.clientY - rect.top - offset.y) / scale;
-
+    const { x, y } = getCanvasCoords(e);
     setStartPoint({ x, y });
     setIsDrawing(true);
-    setCurrentRect({ x: e.clientX - rect.left, y: e.clientY - rect.top, width: 0, height: 0 });
+    setCurrentRect({ x, y, width: 0, height: 0 });
   };
 
   const handleMouseMove = (e) => {
     if (!isDrawing || !startPoint) return;
-
-    const rect = canvasRef.current.getBoundingClientRect();
-    const currentX = e.clientX - rect.left;
-    const currentY = e.clientY - rect.top;
-
+    const { x, y } = getCanvasCoords(e);
     setCurrentRect({
-      x: Math.min(currentX, currentRect?.x || currentX),
-      y: Math.min(currentY, currentRect?.y || currentY),
-      width: Math.abs(currentX - (currentRect?.x || currentX)),
-      height: Math.abs(currentY - (currentRect?.y || currentY)),
+      x: Math.min(x, startPoint.x),
+      y: Math.min(y, startPoint.y),
+      width: Math.abs(x - startPoint.x),
+      height: Math.abs(y - startPoint.y),
     });
   };
 
   const handleMouseUp = (e) => {
     if (!isDrawing || !startPoint || !currentRect) return;
+    const { x, y } = getCanvasCoords(e);
 
-    const rect = canvasRef.current.getBoundingClientRect();
-    const x1 = Math.min(startPoint.x, (e.clientX - rect.left - offset.x) / scale);
-    const y1 = Math.min(startPoint.y, (e.clientY - rect.top - offset.y) / scale);
-    const x2 = Math.max(startPoint.x, (e.clientX - rect.left - offset.x) / scale);
-    const y2 = Math.max(startPoint.y, (e.clientY - rect.top - offset.y) / scale);
+    // Converte para coordenadas do video
+    const p1 = canvasToVideo(Math.min(startPoint.x, x), Math.min(startPoint.y, y));
+    const p2 = canvasToVideo(Math.max(startPoint.x, x), Math.max(startPoint.y, y));
 
-    const minSize = 10;
-    if (x2 - x1 > minSize && y2 - y1 > minSize) {
+    const minSize = 5; // pixels no espaco do video
+    if (p2.x - p1.x > minSize && p2.y - p1.y > minSize) {
       onAnnotationCreate({
-        x1: Math.round(x1),
-        y1: Math.round(y1),
-        x2: Math.round(x2),
-        y2: Math.round(y2),
+        x1: Math.round(Math.max(0, p1.x)),
+        y1: Math.round(Math.max(0, p1.y)),
+        x2: Math.round(Math.min(videoSize.width, p2.x)),
+        y2: Math.round(Math.min(videoSize.height, p2.y)),
         class: currentClass,
         color: '#00ff00',
         type: 'manual',
@@ -160,8 +218,9 @@ const AnnotationCanvas = forwardRef(({
         left: 0,
         width: '100%',
         height: '100%',
-        pointerEvents: drawingMode || hoverSegmentMode ? 'auto' : 'none',
-        cursor: drawingMode ? 'crosshair' : hoverSegmentMode ? 'pointer' : 'default',
+        pointerEvents: drawingMode ? 'auto' : 'none',
+        cursor: drawingMode ? 'crosshair' : 'default',
+        zIndex: 10,
       }}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
